@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import { notFound } from './middlewares/notFound.middleware.js';
 import { errorHandler } from './middlewares/errorHandler.middleware.js';
 import { workspace } from './modules/workspace/workspace.routes.js';
-
+import cookies from 'cookies'
 const app = express();
 
 app.use(corsConfig);
