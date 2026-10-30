@@ -9,8 +9,10 @@ const dotenvConfig={
     jwtSecret:process.env.JWT_SECRET || "productivity_jwt_secret_key_2026_xyz",
     accessExpiresIn:process.env.ACCESS_EXPIRES_IN || "15m",
     refreshExpiresIn:process.env.REFRESH_EXPIRES_IN || "7d",
-    cookieSameSite:process.env.sameSite || "lax",
-    cookieSecure:process.env.secure === 'true'
+    cookieSameSite:process.env.SAME_SITE || "lax",
+    cookieSecure:process.env.SECURE === 'true',
+    accessMaxAge:process.env.ACCESS_MAX_AGE || 900000,
+    referseMaxAge:process.env.REFERSE_MAX_AGE || 604800000
 }
 
 export { dotenvConfig };

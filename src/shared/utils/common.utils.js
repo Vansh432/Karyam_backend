@@ -6,3 +6,7 @@ export const filterResponseData=(data,fields=["_id","createdAt","updatedAt","__v
         return acc;
     }, {})  
 }
+
+export const convertToHash=(value)=>{
+    
+}
