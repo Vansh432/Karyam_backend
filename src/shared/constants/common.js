@@ -3,5 +3,6 @@ export const STATUS={
     inactive:"InActive"
 }
 
-export const ACCESS_TOKE="accessToken"
-export const REFRESH_TOKEN="refreshToken"
+export const ACCESS_COOKIE="accessA1"
+export const REFRESH_COOKIES="refreshA1"
+
