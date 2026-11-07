@@ -1,28 +1,34 @@
-import { ACCESS_COOKIE, REFRESH_COOKIES } from "../shared/constants/common.js"
-import { dotenvConfig } from "./env.js"
+import { ACCESS_COOKIE, REFRESH_COOKIES } from "../shared/constants/common.js";
+import { dotenvConfig } from "./env.js";
 
-export const setCookies={
-    accessCookie:{
-        httpOnly:true,
-        sameSite:dotenvConfig.sameSite,
-        secure:dotenvConfig.secure,
-        path:"/",
-        maxAge:dotenvConfig.accessMaxAge,
+const sameSite = dotenvConfig.cookieSameSite || dotenvConfig.sameSite || "lax";
+const secure = typeof dotenvConfig.cookieSecure === 'boolean' 
+    ? dotenvConfig.cookieSecure 
+    : dotenvConfig.secure === true;
+
+export const setCookies = {
+    accessCookie: {
+        httpOnly: true,
+        sameSite,
+        secure,
+        path: "/",
+        maxAge: Number(dotenvConfig.accessMaxAge) || 900000,
     },
-    referseCookie:{
-        httpOnly:true,
-        sameSite:dotenvConfig.sameSite,
-        secure:dotenvConfig.secure,
-        path:"/api/v1/genereate-access-token",
-        maxAge:dotenvConfig.referseMaxAge
+    referseCookie: {
+        httpOnly: true,
+        sameSite,
+        secure,
+        path: "/",
+        maxAge: Number(dotenvConfig.referseMaxAge) || 604800000,
     }
-}
+};
 
-export const setAuthCookies=async(res,accessToken,referseToken)=>{
-    res.cookie(ACCESS_COOKIE,accessToken,setCookies.accessCookie)
-    res.cookie(REFRESH_COOKIES,referseToken,setCookies.referseCookie)
-}
+export const setAuthCookies = (res, accessToken, refreshToken) => {
+    res.cookie(ACCESS_COOKIE, accessToken, setCookies.accessCookie);
+    res.cookie(REFRESH_COOKIES, refreshToken, setCookies.referseCookie);
+};
 
-export const clearCookies=async(res,accessToken,referseToken)=>{
-    
-}
+export const clearAuthCookies = (res) => {
+    res.clearCookie(ACCESS_COOKIE, { ...setCookies.accessCookie, maxAge: 0 });
+    res.clearCookie(REFRESH_COOKIES, { ...setCookies.referseCookie, maxAge: 0 });
+};

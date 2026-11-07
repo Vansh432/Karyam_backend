@@ -5,6 +5,7 @@ export const createWorkspaceRepo = async (workspaceData) => {
 };
 
 export const findWorkspaceByWorkspaceIdRepo = async (workspaceId) => {
+
     return await Workspace.findOne({ workspaceId, isDelete: false }).lean();
 };
 
