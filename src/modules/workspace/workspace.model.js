@@ -32,7 +32,8 @@ const workspaceSchema=new mongoose.Schema({
     isDelete:{
         type:Boolean,
         default:false
-    }
+    },
+  
 },{timestamps:true})
 
 const Workspace=mongoose.model('workspace',workspaceSchema)
