@@ -28,6 +28,10 @@ export const setAuthCookies = (res, accessToken, refreshToken) => {
     res.cookie(REFRESH_COOKIES, refreshToken, setCookies.referseCookie);
 };
 
+export const setAccessCookie = (res, accessToken) => {
+    res.cookie(ACCESS_COOKIE, accessToken, setCookies.accessCookie);
+};
+
 export const clearAuthCookies = (res) => {
     res.clearCookie(ACCESS_COOKIE, { ...setCookies.accessCookie, maxAge: 0 });
     res.clearCookie(REFRESH_COOKIES, { ...setCookies.referseCookie, maxAge: 0 });

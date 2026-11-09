@@ -3,8 +3,9 @@ import { createWorkspaceService, getWorkspaceByIdService } from "./workspace.ser
 import { sendSucces } from "../../shared/response/response.js";
 import { ApiError } from "../../shared/errors/ApiError.js";
 import { filterResponseData } from "../../shared/utils/common.utils.js";
-import { generateAccessToken, generateRefreshToken } from "../../shared/utils/Token.utils.js";
-import { setAuthCookies } from "../../config/cookies.js";
+import { generateAccessToken, generateRefreshToken, verifyToken } from "../../shared/utils/Token.utils.js";
+import { setAuthCookies, setAccessCookie, clearAuthCookies } from "../../config/cookies.js";
+import { REFRESH_COOKIES } from "../../shared/constants/common.js";
 
 export const createWorkSpace = asyncHandler(async (req, res, next) => {
     const ipAddress = req.body?.systemDetails?.ipAddress || 
@@ -27,7 +28,6 @@ export const createWorkSpace = asyncHandler(async (req, res, next) => {
 
     const filteredData = filterResponseData(workspace.toObject());
     const tokenPayload = {
-        workspaceId: filteredData?.workspaceId,
         wId: filteredData?.workspaceId,
         sys: systemDetails.ipAddress
     };
@@ -61,5 +61,49 @@ export const getWorkSpace = asyncHandler(async (req, res, next) => {
         status: 200,
         data: filterResponseData(workspace),
         message: "Workspace retrieved successfully"
+    });
+});
+
+export const refreshAccessToken = asyncHandler(async (req, res, next) => {
+    const refreshToken = req?.cookies?.[REFRESH_COOKIES];
+
+    if (!refreshToken) {
+        throw new ApiError("Refresh token not found", 401);
+    }
+
+    let verifiedRefresh;
+    try {
+        verifiedRefresh = verifyToken(refreshToken);
+    } catch (err) {
+        clearAuthCookies(res);
+        throw new ApiError("Refresh token has expired or is invalid", 401);
+    }
+
+    const workspaceId = verifiedRefresh.workspaceId || verifiedRefresh.wId;
+    if (!workspaceId) {
+        throw new ApiError("Invalid token payload: workspaceId missing", 401);
+    }
+
+    const workspace = await getWorkspaceByIdService(workspaceId);
+    if (!workspace) {
+        clearAuthCookies(res);
+        throw new ApiError("Workspace not found", 404);
+    }
+
+    // Retain the OLD workspaceId in the refreshed access token
+    const tokenPayload = {
+        wId: workspaceId,
+        sys: verifiedRefresh.sys
+    };
+
+    const newAccessToken = generateAccessToken(tokenPayload);
+
+    // Set refreshed access token cookie
+    setAccessCookie(res, newAccessToken);
+
+    return sendSucces(res, {
+        status: 200,
+        data: filterResponseData(workspace),
+        message: "Access token refreshed successfully"
     });
 });

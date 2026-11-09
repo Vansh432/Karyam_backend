@@ -4,7 +4,9 @@ import helmet from 'helmet';
 import { notFound } from './middlewares/notFound.middleware.js';
 import { errorHandler } from './middlewares/errorHandler.middleware.js';
 import { workspace } from './modules/workspace/workspace.routes.js';
-import cookieParser  from 'cookie-parser'
+import { project } from './modules/project/project.routes.js';
+import { pageRouter } from './modules/page/page.routes.js';
+import cookieParser from 'cookie-parser';
 
 const app = express();
 
@@ -18,6 +20,10 @@ app.get('/health', (req, res) => {
 });
 
 app.use('/api/v1/workspace', workspace);
+app.use('/api/v1/projects', project);
+app.use('/api/v1/project', project);
+app.use('/api/v1/pages', pageRouter);
+app.use('/api/v1/page', pageRouter);
 
 app.use(notFound);
 app.use(errorHandler);

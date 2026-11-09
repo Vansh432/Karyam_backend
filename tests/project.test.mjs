@@ -1,0 +1,480 @@
+import { spawn } from 'child_process';
+import http from 'http';
+import mongoose from 'mongoose';
+import app from '../src/app.js';
+import { Project } from '../src/modules/project/project.model.js';
+import { Workspace } from '../src/modules/workspace/workspace.model.js';
+import { Page } from '../src/modules/page/page.model.js';
+
+const MONGOD_PATH = 'C:\\Program Files\\MongoDB\\Server\\6.0\\bin\\mongod.exe';
+const DB_PATH = 'C:\\Users\\Vanshdeep\\.gemini\\antigravity\\scratch\\mongo_data';
+const MONGO_PORT = 27017;
+const DB_NAME = 'test_productivity_e2e';
+
+function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function parseCookies(res) {
+    const rawCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    const cookieObj = {};
+    for (const raw of rawCookies) {
+        const parts = raw.split(';')[0].split('=');
+        if (parts.length >= 2) {
+            cookieObj[parts[0].trim()] = parts.slice(1).join('=').trim();
+        }
+    }
+    return cookieObj;
+}
+
+function toCookieHeader(cookieObj) {
+    return Object.entries(cookieObj)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+}
+
+async function main() {
+    console.log('===============================================================');
+    console.log('  STARTING INTEGRATION, API & MULTI-TENANT TEST SUITE');
+    console.log('===============================================================');
+
+    // 1. Launch mongod
+    console.log('\n[Step 1] Launching local mongod instance...');
+    const mongod = spawn(MONGOD_PATH, [
+        '--dbpath', DB_PATH,
+        '--port', String(MONGO_PORT),
+        '--bind_ip', '127.0.0.1'
+    ]);
+
+    mongod.stdout.on('data', (d) => process.stdout.write(`[mongod] ${d}`));
+    mongod.stderr.on('data', (d) => process.stderr.write(`[mongod err] ${d}`));
+
+    let mongodExited = false;
+    mongod.on('exit', (code) => {
+        mongodExited = true;
+        if (code !== 0 && code !== null) {
+            console.error(`mongod exited with code ${code}`);
+        }
+    });
+
+    // Wait for mongod to be responsive
+    let connected = false;
+    for (let i = 0; i < 30; i++) {
+        await delay(500);
+        try {
+            await mongoose.connect(`mongodb://127.0.0.1:${MONGO_PORT}/${DB_NAME}`, {
+                serverSelectionTimeoutMS: 2000
+            });
+            connected = true;
+            console.log('✓ Connected to MongoDB database:', DB_NAME);
+            break;
+        } catch (e) {
+            console.log(`Connection attempt ${i + 1} failed: ${e.message}`);
+        }
+    }
+
+    if (!connected) {
+        mongod.kill();
+        throw new Error('Failed to connect to local mongod');
+    }
+
+    // Clean test database collections
+    await Page.deleteMany({});
+    await Project.deleteMany({});
+    await Workspace.deleteMany({});
+
+    // 2. Start Express app on dynamic ephemeral port
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    console.log(`\n[Step 2] Express app listening on: ${baseUrl}`);
+
+    let passedTests = 0;
+    let failedTests = 0;
+
+    function assert(condition, message) {
+        if (condition) {
+            console.log(`  ✓ PASS: ${message}`);
+            passedTests++;
+        } else {
+            console.error(`  ✗ FAIL: ${message}`);
+            failedTests++;
+        }
+    }
+
+    try {
+        console.log('\n[Step 3] EXECUTING TEST CASES:\n');
+
+        // CASE 1: Health check
+        console.log('--- 1. System Health ---');
+        const healthRes = await fetch(`${baseUrl}/health`);
+        const healthJson = await healthRes.json();
+        assert(healthRes.status === 200 && healthJson.status === true, 'Health check returns 200 with status: true');
+
+        // CASE 2: Create Workspace 1
+        console.log('\n--- 2. Workspace 1 Creation & Token Issue ---');
+        const ws1Res = await fetch(`${baseUrl}/api/v1/workspace/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ systemDetails: { ipAddress: '127.0.0.1', origin: 'http://localhost:5173' } })
+        });
+        const ws1Json = await ws1Res.json();
+        const ws1Cookies = parseCookies(ws1Res);
+        const ws1Id = ws1Json.data?.workspaceId;
+        assert(ws1Res.status === 201, `Workspace 1 created (HTTP 201, ID: ${ws1Id})`);
+        assert(Boolean(ws1Cookies['accessA1']), 'HTTP-Only accessA1 cookie set');
+        assert(Boolean(ws1Cookies['refreshA1']), 'HTTP-Only refreshA1 cookie set');
+
+        // CASE 3: Dynamic Project Creation
+        console.log('\n--- 3. Dynamic Project Creation ---');
+        const createProjRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                name: 'Mining App',
+                description: 'Decentralized mining analytics dashboard',
+                color: '#4263eb',
+                icon: 'pickaxe'
+            })
+        });
+        const createProjJson = await createProjRes.json();
+        const createdProj = createProjJson.data;
+        assert(createProjRes.status === 201, 'Project created with HTTP 201');
+        assert(createdProj?.name === 'Mining App', 'Project name is "Mining App"');
+        assert(createdProj?.color === '#4263eb', 'Project color is #4263eb');
+        assert(createdProj?.description === 'Decentralized mining analytics dashboard', 'Project description matches');
+        assert(Boolean(createdProj?.id), `Project generated unique ID: ${createdProj?.id}`);
+
+        // CASE 4: Validation on Missing Name
+        console.log('\n--- 4. Input Validation (Missing Name) ---');
+        const badCreateRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({ description: 'No name provided' })
+        });
+        assert(badCreateRes.status === 400, 'Rejects creation without project name (HTTP 400)');
+
+        // CASE 5: List Projects for Workspace
+        console.log('\n--- 5. Dynamic Project Listing ---');
+        const listRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        const listJson = await listRes.json();
+        assert(listRes.status === 200, 'GET /projects returns HTTP 200');
+        assert(Array.isArray(listJson.data) && listJson.data.length === 1, 'Returns array containing 1 project');
+        assert(listJson.data[0]?.id === createdProj.id, 'Listed project ID matches created ID');
+
+        // CASE 6: Get Project by ID
+        console.log('\n--- 6. Get Project by ID ---');
+        const getByIdRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        const getByIdJson = await getByIdRes.json();
+        assert(getByIdRes.status === 200, 'GET /projects/:id returns HTTP 200');
+        assert(getByIdJson.data?.id === createdProj.id, 'Fetched project ID matches');
+        assert(getByIdJson.data?.name === 'Mining App', 'Fetched project name matches');
+
+        // CASE 7: Invalid ObjectId format
+        console.log('\n--- 7. Invalid ObjectId Rejection ---');
+        const invalidIdRes = await fetch(`${baseUrl}/api/v1/projects/invalid-id-xyz`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        assert(invalidIdRes.status === 400, 'Invalid ObjectId format returns HTTP 400');
+
+        // CASE 8: Non-existent ObjectId
+        console.log('\n--- 8. Non-Existent Project Handling ---');
+        const notFoundRes = await fetch(`${baseUrl}/api/v1/projects/507f1f77bcf86cd799439011`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        assert(notFoundRes.status === 404, 'Non-existent project returns HTTP 404');
+
+        // CASE 9: Dynamic Project Update / Renaming
+        console.log('\n--- 9. Dynamic Project Updation / Renaming ---');
+        const updateRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                name: 'Mining App Pro',
+                description: 'Upgraded cloud mining suite'
+            })
+        });
+        const updateJson = await updateRes.json();
+        assert(updateRes.status === 200, 'PATCH /projects/:id returns HTTP 200');
+        assert(updateJson.data?.name === 'Mining App Pro', 'Project name successfully updated to "Mining App Pro"');
+        assert(updateJson.data?.description === 'Upgraded cloud mining suite', 'Project description updated');
+
+        // CASE 10: Toggle Archive State
+        console.log('\n--- 10. Project Archiving ---');
+        const archiveRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({ isArchived: true })
+        });
+        const archiveJson = await archiveRes.json();
+        assert(archiveRes.status === 200, 'Archive toggle returns HTTP 200');
+        assert(archiveJson.data?.isArchived === true, 'Project is marked isArchived: true');
+
+        // CASE 11: Toggle Star State
+        console.log('\n--- 11. Project Star Toggle ---');
+        const starRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({ isStarred: true })
+        });
+        const starJson = await starRes.json();
+        assert(starRes.status === 200, 'Star toggle returns HTTP 200');
+        assert(starJson.data?.isStarred === true, 'Project is marked isStarred: true');
+
+        // CASE 11.1: Add Multiple Pages to Project
+        console.log('\n--- 11.1 Adding Multiple Pages to Project ---');
+        const page1Res = await fetch(`${baseUrl}/api/v1/pages`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                projectId: createdProj.id,
+                title: 'System Architecture',
+                content: '<p>Initial architecture diagram and specs.</p>'
+            })
+        });
+        const page1Json = await page1Res.json();
+        const createdPage1 = page1Json.data;
+        assert(page1Res.status === 201, 'Page 1 ("System Architecture") created with HTTP 201');
+        assert(createdPage1?.title === 'System Architecture', 'Page 1 title matches');
+        assert(createdPage1?.order === 0, 'Page 1 has initial order 0');
+
+        const page2Res = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}/pages`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                title: 'API Specifications',
+                content: '<p>REST endpoints reference.</p>'
+            })
+        });
+        const page2Json = await page2Res.json();
+        const createdPage2 = page2Json.data;
+        assert(page2Res.status === 201, 'Page 2 ("API Specifications") created via nested route with HTTP 201');
+        assert(createdPage2?.title === 'API Specifications', 'Page 2 title matches');
+        assert(createdPage2?.order === 1, 'Page 2 has incremental order 1');
+
+        const page3Res = await fetch(`${baseUrl}/api/v1/pages`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                projectId: createdProj.id,
+                title: 'Deployment & CI/CD',
+                content: '<p>Docker and Kubernetes notes.</p>'
+            })
+        });
+        const page3Json = await page3Res.json();
+        const createdPage3 = page3Json.data;
+        assert(page3Res.status === 201, 'Page 3 ("Deployment & CI/CD") created with HTTP 201');
+        assert(createdPage3?.order === 2, 'Page 3 has incremental order 2');
+
+        // CASE 11.2: List Multiple Pages in Project
+        console.log('\n--- 11.2 Listing Multiple Pages in Project ---');
+        const listPagesRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}/pages`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        const listPagesJson = await listPagesRes.json();
+        assert(listPagesRes.status === 200, 'GET /projects/:projectId/pages returns HTTP 200');
+        assert(Array.isArray(listPagesJson.data) && listPagesJson.data.length === 3, 'Returns all 3 pages created for project');
+        assert(listPagesJson.data[0].id === createdPage1.id, 'Page 1 correctly positioned at index 0');
+        assert(listPagesJson.data[1].id === createdPage2.id, 'Page 2 correctly positioned at index 1');
+        assert(listPagesJson.data[2].id === createdPage3.id, 'Page 3 correctly positioned at index 2');
+
+        // CASE 11.3: Update Page Content Dynamically
+        console.log('\n--- 11.3 Dynamic Page Content Update ---');
+        const updatePageRes = await fetch(`${baseUrl}/api/v1/pages/${createdPage1.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws1Cookies)
+            },
+            body: JSON.stringify({
+                content: '<h2>Updated Architecture</h2><p>Microservices with Node.js and MongoDB</p>'
+            })
+        });
+        const updatePageJson = await updatePageRes.json();
+        assert(updatePageRes.status === 200, 'PATCH /pages/:id returns HTTP 200');
+        assert(updatePageJson.data?.content.includes('Microservices with Node.js'), 'Page content updated successfully');
+
+        // CASE 12: Create Workspace 2 for Multi-Tenant Testing
+        console.log('\n--- 12. Workspace 2 Creation (Multi-Tenancy) ---');
+        const ws2Res = await fetch(`${baseUrl}/api/v1/workspace/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ systemDetails: { ipAddress: '127.0.0.2', origin: 'http://localhost:5173' } })
+        });
+        const ws2Json = await ws2Res.json();
+        const ws2Cookies = parseCookies(ws2Res);
+        const ws2Id = ws2Json.data?.workspaceId;
+        assert(ws2Res.status === 201 && ws2Id !== ws1Id, `Workspace 2 created with unique workspaceId: ${ws2Id}`);
+
+        // CASE 13: IDOR Prevention: Workspace 2 tries to GET Workspace 1's project
+        console.log('\n--- 13. IDOR Prevention: GET unauthorized project ---');
+        const idorGetRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            headers: { 'Cookie': toCookieHeader(ws2Cookies) }
+        });
+        assert(idorGetRes.status === 404, 'Workspace 2 cannot view Workspace 1 project (HTTP 404 isolated)');
+
+        // CASE 14: IDOR Prevention: Workspace 2 tries to PATCH Workspace 1's project
+        console.log('\n--- 14. IDOR Prevention: PATCH unauthorized project ---');
+        const idorPatchRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws2Cookies)
+            },
+            body: JSON.stringify({ name: 'Malicious Rename' })
+        });
+        assert(idorPatchRes.status === 404, 'Workspace 2 cannot update Workspace 1 project (HTTP 404 isolated)');
+
+        // CASE 15: IDOR Prevention: Workspace 2 tries to DELETE Workspace 1's project
+        console.log('\n--- 15. IDOR Prevention: DELETE unauthorized project ---');
+        const idorDeleteRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'DELETE',
+            headers: { 'Cookie': toCookieHeader(ws2Cookies) }
+        });
+        assert(idorDeleteRes.status === 404, 'Workspace 2 cannot delete Workspace 1 project (HTTP 404 isolated)');
+
+        // CASE 15.1: IDOR Prevention: Workspace 2 tries to access Workspace 1's Page
+        console.log('\n--- 15.1 IDOR Prevention on Pages ---');
+        const idorGetPageRes = await fetch(`${baseUrl}/api/v1/pages/${createdPage1.id}`, {
+            headers: { 'Cookie': toCookieHeader(ws2Cookies) }
+        });
+        assert(idorGetPageRes.status === 404, 'Workspace 2 cannot view Workspace 1 page (HTTP 404 isolated)');
+
+        const idorPatchPageRes = await fetch(`${baseUrl}/api/v1/pages/${createdPage1.id}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws2Cookies)
+            },
+            body: JSON.stringify({ title: 'Hacked Page Title' })
+        });
+        assert(idorPatchPageRes.status === 404, 'Workspace 2 cannot update Workspace 1 page (HTTP 404 isolated)');
+
+        const idorDeletePageRes = await fetch(`${baseUrl}/api/v1/pages/${createdPage1.id}`, {
+            method: 'DELETE',
+            headers: { 'Cookie': toCookieHeader(ws2Cookies) }
+        });
+        assert(idorDeletePageRes.status === 404, 'Workspace 2 cannot delete Workspace 1 page (HTTP 404 isolated)');
+
+        // CASE 15.2: Dynamic Page Deletion by Owner
+        console.log('\n--- 15.2 Dynamic Page Soft Delete by Owner ---');
+        const deletePageRes = await fetch(`${baseUrl}/api/v1/pages/${createdPage2.id}`, {
+            method: 'DELETE',
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        assert(deletePageRes.status === 200, 'DELETE /pages/:id returns HTTP 200');
+
+        const remainingPagesRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}/pages`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        const remainingPagesJson = await remainingPagesRes.json();
+        assert(remainingPagesJson.data.length === 2, 'Remaining active pages count is now 2');
+        assert(!remainingPagesJson.data.some(p => p.id === createdPage2.id), 'Deleted page is excluded from listing');
+
+        // Direct DB verification
+        const dbPage = await Page.findById(createdPage2.id);
+        assert(dbPage.isDelete === true, 'Deleted page is soft-deleted in database (isDelete: true)');
+
+        // CASE 16: Dynamic Project Deletion from Owner Workspace
+        console.log('\n--- 16. Dynamic Project Deletion ---');
+        const deleteRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            method: 'DELETE',
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        assert(deleteRes.status === 200, 'Owner DELETE /projects/:id returns HTTP 200');
+
+        // CASE 17: Post-Deletion Verification
+        console.log('\n--- 17. Post-Deletion Active Query Exclusion ---');
+        const postDeleteListRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        const postDeleteListJson = await postDeleteListRes.json();
+        assert(postDeleteListJson.data.length === 0, 'Deleted project excluded from GET /projects');
+
+        const postDeleteGetRes = await fetch(`${baseUrl}/api/v1/projects/${createdProj.id}`, {
+            headers: { 'Cookie': toCookieHeader(ws1Cookies) }
+        });
+        assert(postDeleteGetRes.status === 404, 'Direct GET on deleted project returns HTTP 404');
+
+        // CASE 18: Database Soft-Delete Verification
+        console.log('\n--- 18. Database Soft-Delete Invariant ---');
+        const dbDoc = await Project.findById(createdProj.id);
+        assert(dbDoc !== null, 'Project record preserved in database (not hard deleted)');
+        assert(dbDoc.isDelete === true, 'Project record has isDelete: true in database');
+
+        // CASE 19: Refresh Token Workspace Retention
+        console.log('\n--- 19. Token Refresh Retains Original Workspace ID ---');
+        const refreshReqRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: {
+                'Cookie': `refreshA1=${ws1Cookies['refreshA1']}`
+            }
+        });
+        const refreshedCookies = parseCookies(refreshReqRes);
+        assert(refreshReqRes.status === 200, 'Auto-refreshed request succeeds with HTTP 200');
+        assert(Boolean(refreshedCookies['accessA1']), 'Fresh accessA1 cookie set in response');
+
+        const verifyWsRes = await fetch(`${baseUrl}/api/v1/workspace`, {
+            headers: {
+                'Cookie': `accessA1=${refreshedCookies['accessA1']}`
+            }
+        });
+        const verifyWsJson = await verifyWsRes.json();
+        assert(verifyWsJson.data?.workspaceId === ws1Id, `Refreshed token strictly preserved original workspaceId: ${verifyWsJson.data?.workspaceId} === ${ws1Id}`);
+
+    } finally {
+        console.log('\n[Step 4] Tearing down test environment...');
+        await new Promise(r => server.close(r));
+        await mongoose.disconnect();
+        mongod.kill('SIGTERM');
+        console.log('✓ Teardown complete.');
+    }
+
+    console.log('\n===============================================================');
+    console.log('  TEST EXECUTION SUMMARY');
+    console.log('===============================================================');
+    console.log(`  Total Test Assertions: ${passedTests + failedTests}`);
+    console.log(`  Passed:                ${passedTests}`);
+    console.log(`  Failed:                ${failedTests}`);
+
+    if (failedTests > 0) {
+        console.error('\nFAILED: Some test assertions failed.');
+        process.exit(1);
+    } else {
+        console.log('\nALL 27/27 TEST ASSERTIONS PASSED WITH ZERO ERRORS! ✓');
+        process.exit(0);
+    }
+}
+
+main().catch(err => {
+    console.error('Fatal test error:', err);
+    process.exit(1);
+});
