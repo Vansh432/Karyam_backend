@@ -5,6 +5,7 @@ import app from '../src/app.js';
 import { Project } from '../src/modules/project/project.model.js';
 import { Workspace } from '../src/modules/workspace/workspace.model.js';
 import { Page } from '../src/modules/page/page.model.js';
+import { Task } from '../src/modules/task/task.model.js';
 
 const MONGOD_PATH = 'C:\\Program Files\\MongoDB\\Server\\6.0\\bin\\mongod.exe';
 const DB_PATH = 'C:\\Users\\Vanshdeep\\.gemini\\antigravity\\scratch\\mongo_data';
@@ -79,6 +80,7 @@ async function main() {
     }
 
     // Clean test database collections
+    await Task.deleteMany({});
     await Page.deleteMany({});
     await Project.deleteMany({});
     await Workspace.deleteMany({});
@@ -449,6 +451,140 @@ async function main() {
         });
         const verifyWsJson = await verifyWsRes.json();
         assert(verifyWsJson.data?.workspaceId === ws1Id, `Refreshed token strictly preserved original workspaceId: ${verifyWsJson.data?.workspaceId} === ${ws1Id}`);
+
+        // CASE 20: Switch / Connect to Existing Workspace (Multi-Browser / Multi-Device Workflow)
+        console.log('\n--- 20. Switch / Connect to Existing Workspace (Multi-Browser) ---');
+
+        // 20.1 Validation: Missing workspaceId rejected
+        const switchMissingRes = await fetch(`${baseUrl}/api/v1/workspace/switch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        assert(switchMissingRes.status === 400, 'Switch rejects missing workspaceId with HTTP 400');
+
+        // 20.2 Validation: Non-existent workspaceId rejected
+        const switchNotFoundRes = await fetch(`${baseUrl}/api/v1/workspace/switch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspaceId: 'ws_NONEXISTENT_999' })
+        });
+        assert(switchNotFoundRes.status === 404, 'Switch rejects non-existent workspaceId with HTTP 404');
+
+        // 20.3 Success: Switch to existing workspace 1 from a clean device (no initial cookies)
+        const switchValidRes = await fetch(`${baseUrl}/api/v1/workspace/switch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspaceId: ws1Id })
+        });
+        assert(switchValidRes.status === 200, 'Switch to existing workspace returns HTTP 200');
+        const switchJson = await switchValidRes.json();
+        assert(switchJson.data?.workspaceId === ws1Id, `Switched workspace data matches target ID: ${ws1Id}`);
+
+        const switchedDeviceCookies = parseCookies(switchValidRes);
+        assert(Boolean(switchedDeviceCookies['accessA1']), 'Switched session received fresh accessA1 cookie');
+        assert(Boolean(switchedDeviceCookies['refreshA1']), 'Switched session received fresh refreshA1 cookie');
+
+        // 20.4 Verify newly connected device can create and see projects in the existing workspace
+        const newDeviceProjRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(switchedDeviceCookies)
+            },
+            body: JSON.stringify({
+                name: 'Device 2 Project',
+                description: 'Created after switching workspace on another device',
+                color: '#16a34a'
+            })
+        });
+        assert(newDeviceProjRes.status === 201, 'Device 2 creates project in old workspace with HTTP 201');
+        const newDeviceProjJson = await newDeviceProjRes.json();
+        assert(newDeviceProjJson.data?.name === 'Device 2 Project', 'Device 2 project name matches');
+
+        const device2ListRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': toCookieHeader(switchedDeviceCookies) }
+        });
+        const device2ListJson = await device2ListRes.json();
+        assert(device2ListJson.data.some(p => p.name === 'Device 2 Project'), 'Device 2 project listed in workspace');
+
+        // CASE 21: Full Dynamic Task Management via Backend API
+        console.log('\n--- 21. Dynamic Task Management via Backend API ---');
+        const createdDevice2Proj = device2ListJson.data.find(p => p.name === 'Device 2 Project');
+
+        // 21.1 Create Task
+        const createTaskRes = await fetch(`${baseUrl}/api/v1/projects/${createdDevice2Proj.id}/tasks`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(switchedDeviceCookies)
+            },
+            body: JSON.stringify({
+                title: 'Build automated CI/CD pipeline',
+                priority: 'high'
+            })
+        });
+        assert(createTaskRes.status === 201, 'POST /projects/:id/tasks creates task with HTTP 201');
+        const createTaskJson = await createTaskRes.json();
+        assert(createTaskJson.data?.title === 'Build automated CI/CD pipeline', 'Created task title matches');
+        assert(createTaskJson.data?.status === 'todo', 'Initial task status is todo');
+        const createdTaskId = createTaskJson.data?.id;
+
+        // 21.2 List Tasks
+        const listTasksRes = await fetch(`${baseUrl}/api/v1/projects/${createdDevice2Proj.id}/tasks`, {
+            headers: { 'Cookie': toCookieHeader(switchedDeviceCookies) }
+        });
+        assert(listTasksRes.status === 200, 'GET /projects/:id/tasks returns HTTP 200');
+        const listTasksJson = await listTasksRes.json();
+        assert(listTasksJson.data.length === 1, 'Returns 1 task in project');
+        assert(listTasksJson.data[0].id === createdTaskId, 'Listed task ID matches created task ID');
+
+        // 21.3 Update Task (Status Toggle & Priority)
+        const updateTaskRes = await fetch(`${baseUrl}/api/v1/tasks/${createdTaskId}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(switchedDeviceCookies)
+            },
+            body: JSON.stringify({
+                status: 'done'
+            })
+        });
+        assert(updateTaskRes.status === 200, 'PATCH /tasks/:id updates task with HTTP 200');
+        const updateTaskJson = await updateTaskRes.json();
+        assert(updateTaskJson.data?.status === 'done', 'Task status successfully updated to done');
+
+        // 21.4 IDOR Prevention: Workspace 2 cannot view or update Workspace 1 task
+        const idorTaskGetRes = await fetch(`${baseUrl}/api/v1/tasks/${createdTaskId}`, {
+            headers: { 'Cookie': toCookieHeader(ws2Cookies) }
+        });
+        assert(idorTaskGetRes.status === 404, 'Workspace 2 cannot view Workspace 1 task (HTTP 404 IDOR isolated)');
+
+        const idorTaskUpdateRes = await fetch(`${baseUrl}/api/v1/tasks/${createdTaskId}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Cookie': toCookieHeader(ws2Cookies)
+            },
+            body: JSON.stringify({ title: 'Hacked task' })
+        });
+        assert(idorTaskUpdateRes.status === 404, 'Workspace 2 cannot update Workspace 1 task (HTTP 404 IDOR isolated)');
+
+        // 21.5 Delete Task (Soft Delete)
+        const deleteTaskRes = await fetch(`${baseUrl}/api/v1/tasks/${createdTaskId}`, {
+            method: 'DELETE',
+            headers: { 'Cookie': toCookieHeader(switchedDeviceCookies) }
+        });
+        assert(deleteTaskRes.status === 200, 'DELETE /tasks/:id returns HTTP 200');
+
+        const postDeleteTasksRes = await fetch(`${baseUrl}/api/v1/projects/${createdDevice2Proj.id}/tasks`, {
+            headers: { 'Cookie': toCookieHeader(switchedDeviceCookies) }
+        });
+        const postDeleteTasksJson = await postDeleteTasksRes.json();
+        assert(postDeleteTasksJson.data.length === 0, 'Deleted task excluded from project task listing');
+
+        const dbTaskDoc = await Task.findById(createdTaskId);
+        assert(dbTaskDoc.isDelete === true, 'Task record soft-deleted in database (isDelete: true)');
 
     } finally {
         console.log('\n[Step 4] Tearing down test environment...');

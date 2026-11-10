@@ -44,6 +44,54 @@ export const createWorkSpace = asyncHandler(async (req, res, next) => {
     });
 });
 
+export const switchWorkspace = asyncHandler(async (req, res, next) => {
+    const rawWorkspaceId = req.body?.workspaceId;
+
+    if (!rawWorkspaceId || typeof rawWorkspaceId !== 'string' || !rawWorkspaceId.trim()) {
+        throw new ApiError("Workspace ID is required", 400);
+    }
+
+    const targetWorkspaceId = rawWorkspaceId.trim();
+
+    const workspace = await getWorkspaceByIdService(targetWorkspaceId);
+
+    if (!workspace) {
+        throw new ApiError("Workspace not found. Please verify the Workspace ID.", 404);
+    }
+
+    const ipAddress = req.body?.systemDetails?.ipAddress || 
+                      req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 
+                      req.ip || 
+                      req.socket?.remoteAddress || 
+                      '127.0.0.1';
+
+    const origin = req.body?.systemDetails?.origin || 
+                   req.headers.origin || 
+                   req.get('origin') || 
+                   'http://localhost:5173';
+
+    const systemDetails = {
+        ipAddress: String(ipAddress).trim(),
+        origin: String(origin).trim()
+    };
+
+    const tokenPayload = {
+        wId: workspace.workspaceId,
+        sys: systemDetails.ipAddress
+    };
+
+    const accessToken = generateAccessToken(tokenPayload);
+    const refreshToken = generateRefreshToken(tokenPayload);
+
+    setAuthCookies(res, accessToken, refreshToken);
+
+    return sendSucces(res, {
+        status: 200,
+        data: filterResponseData(workspace),
+        message: "Switched to workspace successfully"
+    });
+});
+
 export const getWorkSpace = asyncHandler(async (req, res, next) => {
     const workspaceId = req.workspaceId || req.user?.workspaceId;
 

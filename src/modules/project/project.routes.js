@@ -7,6 +7,7 @@ import {
     deleteProject
 } from './project.controller.js';
 import { pageRouter } from '../page/page.routes.js';
+import { taskRouter } from '../task/task.routes.js';
 import { authMiddleware } from '../../middlewares/auth.middleware.js';
 
 const project = Router();
@@ -14,8 +15,9 @@ const project = Router();
 // Protect all project routes with authMiddleware
 project.use(authMiddleware);
 
-// Sub-route for pages in a project
+// Sub-routes for pages and tasks in a project
 project.use('/:projectId/pages', pageRouter);
+project.use('/:projectId/tasks', taskRouter);
 
 project.route('/')
     .post(createProject)

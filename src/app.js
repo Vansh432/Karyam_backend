@@ -6,6 +6,7 @@ import { errorHandler } from './middlewares/errorHandler.middleware.js';
 import { workspace } from './modules/workspace/workspace.routes.js';
 import { project } from './modules/project/project.routes.js';
 import { pageRouter } from './modules/page/page.routes.js';
+import { taskRouter } from './modules/task/task.routes.js';
 import cookieParser from 'cookie-parser';
 
 const app = express();
@@ -24,6 +25,8 @@ app.use('/api/v1/projects', project);
 app.use('/api/v1/project', project);
 app.use('/api/v1/pages', pageRouter);
 app.use('/api/v1/page', pageRouter);
+app.use('/api/v1/tasks', taskRouter);
+app.use('/api/v1/task', taskRouter);
 
 app.use(notFound);
 app.use(errorHandler);
