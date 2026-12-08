@@ -1,4 +1,7 @@
+import 'dotenv/config';
 import { spawn } from 'child_process';
+import dns from 'dns';
+import fs from 'fs';
 import http from 'http';
 import mongoose from 'mongoose';
 import app from '../src/app.js';
@@ -7,13 +10,96 @@ import { Workspace } from '../src/modules/workspace/workspace.model.js';
 import { Page } from '../src/modules/page/page.model.js';
 import { Task } from '../src/modules/task/task.model.js';
 
-const MONGOD_PATH = 'C:\\Program Files\\MongoDB\\Server\\6.0\\bin\\mongod.exe';
-const DB_PATH = 'C:\\Users\\Vanshdeep\\.gemini\\antigravity\\scratch\\mongo_data';
-const MONGO_PORT = 27017;
-const DB_NAME = 'test_productivity_e2e';
+const MONGOD_PATH = process.env.MONGOD_PATH || '';
+const DB_PATH = process.env.MONGO_DB_PATH || '';
+const MONGO_PORT = process.env.MONGO_PORT || 27017;
+const DB_NAME = process.env.TEST_DB_NAME || 'test_productivity_e2e';
 
 function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isLocalMongoUri(uri) {
+    return /^mongodb:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(uri);
+}
+
+async function connectDatabase() {
+    const configuredUri = (process.env.TEST_DB_URL || process.env.DB_URL || process.env.MONGODB_URI || '').trim();
+    const localUri = `mongodb://127.0.0.1:${MONGO_PORT}`;
+
+    // Fix Windows Node.js c-ares SRV lookup issue when dns.getServers() defaults to 127.0.0.1
+    const dnsServers = dns.getServers();
+    if (dnsServers.length === 1 && dnsServers[0] === '127.0.0.1') {
+        dns.setServers(['8.8.8.8', '1.1.1.1']);
+    }
+
+    // 1. Remote / Atlas MongoDB URI from .env or CI/CD secrets
+    if (configuredUri && !isLocalMongoUri(configuredUri)) {
+        console.log(`\n[Step 1] Connecting to configured MongoDB Atlas / remote URI (test db: ${DB_NAME})...`);
+        await mongoose.connect(configuredUri, {
+            dbName: DB_NAME,
+            serverSelectionTimeoutMS: 10000
+        });
+        console.log('✓ Connected to MongoDB database:', DB_NAME);
+        return null;
+    }
+
+    // 2. Try already-running local / CI service MongoDB first
+    const targetLocalUri = configuredUri || localUri;
+    console.log(`\n[Step 1] Attempting connection to local MongoDB (test db: ${DB_NAME})...`);
+    try {
+        await mongoose.connect(targetLocalUri, {
+            dbName: DB_NAME,
+            serverSelectionTimeoutMS: 2000
+        });
+        console.log('✓ Connected to running MongoDB database:', DB_NAME);
+        return null;
+    } catch {
+        // Not already running; fall through to optional local mongod spawn if configured
+    }
+
+    // 3. Optional fallback: spawn local mongod binary only if MONGOD_PATH & DB_PATH are provided
+    const canSpawnMongod = Boolean(MONGOD_PATH && DB_PATH && fs.existsSync(MONGOD_PATH));
+    if (!canSpawnMongod) {
+        throw new Error(
+            'Could not connect to MongoDB. Set DB_URL (or TEST_DB_URL) in .env / CI secrets, or ensure a local MongoDB instance is running.'
+        );
+    }
+
+    console.log('[Step 1] Launching local mongod instance...');
+    const mongod = spawn(MONGOD_PATH, [
+        '--dbpath', DB_PATH,
+        '--port', String(MONGO_PORT),
+        '--bind_ip', '127.0.0.1'
+    ]);
+
+    mongod.stdout.on('data', (d) => process.stdout.write(`[mongod] ${d}`));
+    mongod.stderr.on('data', (d) => process.stderr.write(`[mongod err] ${d}`));
+    mongod.on('error', (err) => {
+        console.error(`[mongod spawn error] ${err.message}`);
+    });
+    mongod.on('exit', (code) => {
+        if (code !== 0 && code !== null) {
+            console.error(`mongod exited with code ${code}`);
+        }
+    });
+
+    for (let i = 0; i < 30; i++) {
+        await delay(500);
+        try {
+            await mongoose.connect(targetLocalUri, {
+                dbName: DB_NAME,
+                serverSelectionTimeoutMS: 2000
+            });
+            console.log('✓ Connected to MongoDB database:', DB_NAME);
+            return mongod;
+        } catch (e) {
+            console.log(`Connection attempt ${i + 1} failed: ${e.message}`);
+        }
+    }
+
+    mongod.kill('SIGTERM');
+    throw new Error('Failed to connect to local mongod');
 }
 
 function parseCookies(res) {
@@ -39,48 +125,10 @@ async function main() {
     console.log('  STARTING INTEGRATION, API & MULTI-TENANT TEST SUITE');
     console.log('===============================================================');
 
-    // 1. Launch mongod
-    console.log('\n[Step 1] Launching local mongod instance...');
-    const mongod = spawn(MONGOD_PATH, [
-        '--dbpath', DB_PATH,
-        '--port', String(MONGO_PORT),
-        '--bind_ip', '127.0.0.1'
-    ]);
+    // 1. Connect to MongoDB (Atlas/CI URI or local mongod fallback)
+    const mongod = await connectDatabase();
 
-    mongod.stdout.on('data', (d) => process.stdout.write(`[mongod] ${d}`));
-    mongod.stderr.on('data', (d) => process.stderr.write(`[mongod err] ${d}`));
-
-    let mongodExited = false;
-    mongod.on('exit', (code) => {
-        mongodExited = true;
-        if (code !== 0 && code !== null) {
-            console.error(`mongod exited with code ${code}`);
-        }
-    });
-
-    // Wait for mongod to be responsive
-    let connected = false;
-    for (let i = 0; i < 30; i++) {
-        await delay(500);
-        try {
-            await mongoose.connect(`mongodb://127.0.0.1:${MONGO_PORT}/${DB_NAME}`, {
-                serverSelectionTimeoutMS: 2000
-            });
-            connected = true;
-            console.log('✓ Connected to MongoDB database:', DB_NAME);
-            break;
-        } catch (e) {
-            console.log(`Connection attempt ${i + 1} failed: ${e.message}`);
-        }
-    }
-
-    if (!connected) {
-        mongod.kill();
-        
-        throw new Error('Failed to connect to local mongod');
-    }
-
-    // Clean test database collections
+    // Clean isolated test database collections
     await Task.deleteMany({});
     await Page.deleteMany({});
     await Project.deleteMany({});
@@ -590,8 +638,20 @@ async function main() {
     } finally {
         console.log('\n[Step 4] Tearing down test environment...');
         await new Promise(r => server.close(r));
+        try {
+            if (mongoose.connection.readyState === 1) {
+                await Task.deleteMany({});
+                await Page.deleteMany({});
+                await Project.deleteMany({});
+                await Workspace.deleteMany({});
+            }
+        } catch {
+            // Ignore cleanup errors during teardown
+        }
         await mongoose.disconnect();
-        mongod.kill('SIGTERM');
+        if (mongod) {
+            mongod.kill('SIGTERM');
+        }
         console.log('✓ Teardown complete.');
     }
 
