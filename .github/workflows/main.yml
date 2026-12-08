@@ -15,7 +15,7 @@ jobs:
     name: Build and Deploy to AWS
     runs-on: ubuntu-latest
 
-    enviroment: production
+    environment: production
 
     steps:
       # 1. Checkout source code
