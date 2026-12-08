@@ -13,7 +13,7 @@ import { Task } from '../src/modules/task/task.model.js';
 const MONGOD_PATH = process.env.MONGOD_PATH || '';
 const DB_PATH = process.env.MONGO_DB_PATH || '';
 const MONGO_PORT = process.env.MONGO_PORT || 27017;
-const DB_NAME = process.env.TEST_DB_NAME || 'test_productivity_e2e';
+const DB_NAME = process.env.TEST_DB_NAME || 'karyam_test';
 
 function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));

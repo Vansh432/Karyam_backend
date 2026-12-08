@@ -17,6 +17,22 @@ jobs:
 
     environment: production
 
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      TEST_DB_URL: mongodb://127.0.0.1:27017/karyam_test
+      DB_URL: mongodb://127.0.0.1:27017/karyam_test
+
     steps:
       # 1. Checkout source code
       - name: Checkout
