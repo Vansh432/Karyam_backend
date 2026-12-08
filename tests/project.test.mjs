@@ -76,6 +76,7 @@ async function main() {
 
     if (!connected) {
         mongod.kill();
+        
         throw new Error('Failed to connect to local mongod');
     }
 
