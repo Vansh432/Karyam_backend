@@ -3,7 +3,7 @@ import { createWorkspaceService, getWorkspaceByIdService } from "./workspace.ser
 import { sendSucces } from "../../shared/response/response.js";
 import { ApiError } from "../../shared/errors/ApiError.js";
 import { filterResponseData } from "../../shared/utils/common.utils.js";
-import { generateAccessToken, generateRefreshToken, verifyToken } from "../../shared/utils/Token.utils.js";
+import { generateAccessToken, generateRefreshToken, verifyToken } from "../../shared/utils/token.utils.js";
 import { setAuthCookies, setAccessCookie, clearAuthCookies } from "../../config/cookies.js";
 import { REFRESH_COOKIES } from "../../shared/constants/common.js";
 

@@ -1,5 +1,5 @@
 import { ACCESS_COOKIE, REFRESH_COOKIES } from '../shared/constants/common.js';
-import { verifyToken, generateAccessToken } from '../shared/utils/Token.utils.js';
+import { verifyToken, generateAccessToken } from '../shared/utils/token.utils.js';
 import { asyncHandler } from '../shared/utils/asyncHandler.js';
 import { ApiError } from '../shared/errors/ApiError.js';
 import { setAccessCookie, clearAuthCookies } from '../config/cookies.js';
