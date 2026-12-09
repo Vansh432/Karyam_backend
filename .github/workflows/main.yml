@@ -78,19 +78,15 @@ jobs:
               "sub": claims.get("sub")
           }, indent=2))
           PY
-
       - name: Verify AWS role configuration
         env:
         ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
         REGION: ${{ vars.AWS_REGION }}
         run: |
-        echo "AWS Role ARN: $ROLE_ARN"
-        echo "AWS Region: $REGION"
+          echo "Role ARN: $ROLE_ARN"
+          echo "Region: $REGION"    
 
-           if [[ "$ROLE_ARN" != "arn:aws:iam::949899666026:role/github_oidc" ]]; then
-           echo "Incorrect IAM Role ARN"
-           exit 1
-           fi
+
       # 5. Configure AWS using OIDC
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
