@@ -52,7 +52,14 @@ jobs:
       # 4. Run tests
       - name: Run tests
         run: npm test --if-present
-
+      - name: Verify AWS role configuration
+        env:
+          ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: |
+          echo "Role ARN: $ROLE_ARN"
+          echo "Region: $REGION"
+ 
       - name: Debug GitHub OIDC claims
         shell: bash
         run: |
@@ -78,14 +85,7 @@ jobs:
               "sub": claims.get("sub")
           }, indent=2))
           PY
-      - name: Verify AWS role configuration
-        env:
-        ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-        REGION: ${{ vars.AWS_REGION }}
-        run: |
-          echo "Role ARN: $ROLE_ARN"
-          echo "Region: $REGION"    
-
+      
 
       # 5. Configure AWS using OIDC
       - name: Configure AWS credentials
