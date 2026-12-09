@@ -123,6 +123,10 @@ jobs:
           IMAGE_URI: ${{ steps.build.outputs.image_uri }}
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
         run: |
+          PARAMETERS=$(jq -n \
+          --arg command "sudo /opt/productivity-backend/deploy.sh $IMAGE_URI" \
+          '{commands: [$command]}')
+          
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \

@@ -16,7 +16,7 @@ COPY --chown=node:node package*.json ./
 COPY --chown=node:node src ./src
 
 USER node
-
+  
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
