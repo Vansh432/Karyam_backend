@@ -124,7 +124,7 @@ jobs:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
         run: |
           PARAMETERS=$(jq -n \
-            --arg command "sudo /opt/productivity-backend/deploy.sh $IMAGE_URI" \
+            --arg command "bash /opt/productivity-backend/deploy.sh $IMAGE_URI" \
             '{commands: [$command]}')
 
           COMMAND_ID=$(aws ssm send-command \
