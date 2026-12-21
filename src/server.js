@@ -4,6 +4,7 @@ import { connectDB } from './config/db.js';
 const port=dotenvConfig.port;
 
 const startServer=()=>{
+    
      connectDB();
     app.listen(port,(err)=>{
         if(err){
