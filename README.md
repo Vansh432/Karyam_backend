@@ -75,7 +75,7 @@ Variables are loaded via `dotenv` in [`src/config/env.js`](src/config/env.js). C
 | `PORT` | `8000` | HTTP port the Express server listens on |
 | `DB_URL` | `mongodb://localhost:27017/test` | MongoDB connection string |
 | `DB_NAME` | `test` | Target MongoDB database name |
-| `allowedOrigin` | `*` | Comma-separated CORS origins (e.g. `http://localhost:5173,https://app.example.com`) |
+| `ALLOWED_ORIGIN` | `*` | Comma-separated CORS origins (e.g. `http://localhost:5173,https://app.example.com`). The legacy name `allowedOrigin` is still read as a fallback |
 | `JWT_SECRET` | `productivity_jwt_secret_key_2026_xyz` | Secret key used to sign/verify Access and Refresh JWTs *(override in production)* |
 | `ACCESS_EXPIRES_IN` | `15m` | Access JWT lifetime |
 | `REFRESH_EXPIRES_IN` | `7d` | Refresh JWT lifetime |
@@ -201,14 +201,28 @@ npm start
 # Run in development watch mode (Node --watch)
 npm run dev:watch
 
-# Run E2E integration tests
+# Run all tests (unit, then E2E)
 npm test
+
+# Unit tests only (node:test, no database needed)
+npm run test:unit
+
+# E2E integration tests only (needs MongoDB)
+npm run test:e2e
 ```
 
 ### Integration Test Suite ([`tests/project.test.mjs`](tests/project.test.mjs))
-`npm test` runs an end-to-end suite covering health checks, workspace creation, HTTP-only cookies, project/page/task CRUD, input validation, soft-delete database invariants, automatic token refresh, cross-browser workspace switching, and multi-tenant IDOR isolation.
+`npm run test:e2e` runs an end-to-end suite covering health checks, workspace creation, HTTP-only cookies, project/page/task CRUD, input validation, soft-delete database invariants, automatic token refresh and refresh-token rotation, expired-session handling, cross-browser workspace switching, and multi-tenant IDOR isolation.
 
-> **Note:** `tests/project.test.mjs` spawns a local MongoDB 6.0 binary (`C:\Program Files\MongoDB\Server\6.0\bin\mongod.exe`) using dbpath `C:\Users\Vanshdeep\.gemini\antigravity\scratch\mongo_data` on port `27017` against database `test_productivity_e2e`. Ensure MongoDB is installed at that path or update the constants in `tests/project.test.mjs` if running in a different environment.
+`npm run test:unit` runs the `node:test` files in `tests/unit/`, covering the auth middleware's token handling and the `ALLOWED_ORIGIN` CORS allowlist without a database.
+
+> **Note:** The suite needs a reachable MongoDB and uses the database named by `TEST_DB_NAME` (default `karyam_test`). It connects in this order:
+>
+> 1. A remote/Atlas URI from `TEST_DB_URL`, `DB_URL` or `MONGODB_URI`, if that URI is not local.
+> 2. An already-running local MongoDB at that URI, or at `mongodb://127.0.0.1:${MONGO_PORT}` (default port `27017`).
+> 3. A `mongod` it spawns itself, but only if `MONGOD_PATH` (the binary) and `MONGO_DB_PATH` (the dbpath) are both set.
+>
+> **Warning:** The suite deletes every document in the `tasks`, `pages`, `projects` and `workspaces` collections of that database, both before and after the run. Never point it at a database with real data.
 
 ---
 

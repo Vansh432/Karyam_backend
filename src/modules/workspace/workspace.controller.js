@@ -4,7 +4,7 @@ import { sendSucces } from "../../shared/response/response.js";
 import { ApiError } from "../../shared/errors/ApiError.js";
 import { filterResponseData } from "../../shared/utils/common.utils.js";
 import { generateAccessToken, generateRefreshToken, verifyToken } from "../../shared/utils/token.utils.js";
-import { setAuthCookies, setAccessCookie, clearAuthCookies } from "../../config/cookies.js";
+import { setAuthCookies, clearAuthCookies } from "../../config/cookies.js";
 import { REFRESH_COOKIES } from "../../shared/constants/common.js";
 
 export const createWorkSpace = asyncHandler(async (req, res, next) => {
@@ -145,9 +145,11 @@ export const refreshAccessToken = asyncHandler(async (req, res, next) => {
     };
 
     const newAccessToken = generateAccessToken(tokenPayload);
+    // Rotate the refresh token too, so an active session keeps sliding forward
+    // instead of hard-expiring REFRESH_EXPIRES_IN after the workspace was first opened.
+    const newRefreshToken = generateRefreshToken(tokenPayload);
 
-    // Set refreshed access token cookie
-    setAccessCookie(res, newAccessToken);
+    setAuthCookies(res, newAccessToken, newRefreshToken);
 
     return sendSucces(res, {
         status: 200,

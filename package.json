@@ -7,7 +7,9 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/project.test.mjs",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "node --test \"tests/unit/**/*.test.mjs\"",
+    "test:e2e": "node tests/project.test.mjs",
     "start": "node src/server.js",
     "dev:watch": "node --watch src/server.js"
   },

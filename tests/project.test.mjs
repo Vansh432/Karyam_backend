@@ -4,7 +4,9 @@ import dns from 'dns';
 import fs from 'fs';
 import http from 'http';
 import mongoose from 'mongoose';
+import jwt from 'jsonwebtoken';
 import app from '../src/app.js';
+import { dotenvConfig } from '../src/config/env.js';
 import { Project } from '../src/modules/project/project.model.js';
 import { Workspace } from '../src/modules/workspace/workspace.model.js';
 import { Page } from '../src/modules/page/page.model.js';
@@ -501,6 +503,95 @@ async function main() {
         const verifyWsJson = await verifyWsRes.json();
         assert(verifyWsJson.data?.workspaceId === ws1Id, `Refreshed token strictly preserved original workspaceId: ${verifyWsJson.data?.workspaceId} === ${ws1Id}`);
 
+        // CASE 19.1: POST /workspace/refresh rotates the refresh token (sliding session)
+        console.log('\n--- 19.1 Refresh Endpoint Rotates Refresh Token ---');
+        // Backdate the old refresh token so the rotated one is always distinguishable from it,
+        // even when both are signed within the same second.
+        const oldRefreshToken = jwt.sign(
+            { wId: ws1Id, sys: '127.0.0.1', iat: Math.floor(Date.now() / 1000) - 3600 },
+            dotenvConfig.jwtSecret,
+            { expiresIn: dotenvConfig.refreshExpiresIn }
+        );
+        const refreshEndpointRes = await fetch(`${baseUrl}/api/v1/workspace/refresh`, {
+            method: 'POST',
+            headers: { 'Cookie': `refreshA1=${oldRefreshToken}` }
+        });
+        const refreshEndpointJson = await refreshEndpointRes.json();
+        const refreshEndpointCookies = parseCookies(refreshEndpointRes);
+        assert(refreshEndpointRes.status === 200, 'POST /workspace/refresh returns HTTP 200');
+        assert(refreshEndpointJson.data?.workspaceId === ws1Id, 'Refresh endpoint returns the original workspace');
+        assert(Boolean(refreshEndpointCookies['accessA1']), 'Refresh endpoint sets a fresh accessA1 cookie');
+        const rotatedRefresh = refreshEndpointCookies['refreshA1'];
+        assert(Boolean(rotatedRefresh) && rotatedRefresh !== oldRefreshToken, 'Refresh endpoint rotates refreshA1 to a new token');
+        assert(
+            Boolean(rotatedRefresh) && jwt.decode(rotatedRefresh).exp > jwt.decode(oldRefreshToken).exp,
+            'Rotated refresh token expires later than the old one'
+        );
+
+        // The rotated token on its own must be enough to keep the session going
+        const rotatedOnlyRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': `refreshA1=${rotatedRefresh}` }
+        });
+        assert(rotatedOnlyRes.status === 200, 'Rotated refresh token alone authenticates a request');
+
+        // CASE 19.2: Auto-refresh inside authMiddleware also rotates the refresh token
+        console.log('\n--- 19.2 Middleware Auto-Refresh Rotates Refresh Token ---');
+        const mwRefreshRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': `refreshA1=${oldRefreshToken}` }
+        });
+        const mwRefreshCookies = parseCookies(mwRefreshRes);
+        assert(mwRefreshRes.status === 200, 'Auto-refreshed request succeeds with HTTP 200');
+        assert(
+            Boolean(mwRefreshCookies['refreshA1']) && mwRefreshCookies['refreshA1'] !== oldRefreshToken,
+            'Middleware auto-refresh sets a rotated refreshA1 cookie'
+        );
+
+        // CASE 19.3: Expired refresh token is rejected and cookies are cleared
+        console.log('\n--- 19.3 Expired Refresh Token Rejected ---');
+        const expiredRefresh = jwt.sign(
+            { wId: ws1Id, sys: '127.0.0.1', iat: Math.floor(Date.now() / 1000) - 120 },
+            dotenvConfig.jwtSecret,
+            { expiresIn: 60 }
+        );
+        const expiredEndpointRes = await fetch(`${baseUrl}/api/v1/workspace/refresh`, {
+            method: 'POST',
+            headers: { 'Cookie': `refreshA1=${expiredRefresh}` }
+        });
+        assert(expiredEndpointRes.status === 401, 'POST /workspace/refresh with expired refresh token returns HTTP 401');
+        const clearedCookieHeaders = expiredEndpointRes.headers.getSetCookie();
+        assert(
+            clearedCookieHeaders.some(c => c.startsWith('refreshA1=;')) && clearedCookieHeaders.some(c => c.startsWith('accessA1=;')),
+            'Expired refresh clears both auth cookies'
+        );
+
+        const expiredMwRes = await fetch(`${baseUrl}/api/v1/projects`, {
+            headers: { 'Cookie': `refreshA1=${expiredRefresh}` }
+        });
+        assert(expiredMwRes.status === 401, 'Protected route with only an expired refresh token returns HTTP 401');
+
+        const noCookieRefreshRes = await fetch(`${baseUrl}/api/v1/workspace/refresh`, { method: 'POST' });
+        assert(noCookieRefreshRes.status === 401, 'POST /workspace/refresh without any cookie returns HTTP 401');
+
+        // CASE 19.4: Re-authenticating a known workspace after full expiry (frontend recovery path)
+        console.log('\n--- 19.4 Re-authenticate Cached Workspace After Expiry ---');
+        const reauthRes = await fetch(`${baseUrl}/api/v1/workspace/switch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Cookie': `refreshA1=${expiredRefresh}` },
+            body: JSON.stringify({ workspaceId: ws1Id })
+        });
+        const reauthCookies = parseCookies(reauthRes);
+        assert(reauthRes.status === 200, 'POST /workspace/switch re-authenticates the cached workspace (HTTP 200)');
+        assert(Boolean(reauthCookies['accessA1']) && Boolean(reauthCookies['refreshA1']), 'Re-authentication issues fresh accessA1 and refreshA1');
+
+        const unknownWsRes = await fetch(`${baseUrl}/api/v1/workspace/switch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspaceId: 'ws_DOESNOTEXIST' })
+        });
+        const unknownWsJson = await unknownWsRes.json();
+        assert(unknownWsRes.status === 404, 'Switching to an unknown workspace returns HTTP 404');
+        assert(/not found/i.test(unknownWsJson.message ?? ''), 'Unknown-workspace message contains "not found" (frontend relies on it)');
+
         // CASE 20: Switch / Connect to Existing Workspace (Multi-Browser / Multi-Device Workflow)
         console.log('\n--- 20. Switch / Connect to Existing Workspace (Multi-Browser) ---');
 
@@ -666,7 +757,7 @@ async function main() {
         console.error('\nFAILED: Some test assertions failed.');
         process.exit(1);
     } else {
-        console.log('\nALL 27/27 TEST ASSERTIONS PASSED WITH ZERO ERRORS! ✓');
+        console.log(`\nALL ${passedTests}/${passedTests} TEST ASSERTIONS PASSED WITH ZERO ERRORS! ✓`);
         process.exit(0);
     }
 }

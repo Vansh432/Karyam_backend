@@ -1,8 +1,8 @@
 import { ACCESS_COOKIE, REFRESH_COOKIES } from '../shared/constants/common.js';
-import { verifyToken, generateAccessToken } from '../shared/utils/token.utils.js';
+import { verifyToken, generateAccessToken, generateRefreshToken } from '../shared/utils/token.utils.js';
 import { asyncHandler } from '../shared/utils/asyncHandler.js';
 import { ApiError } from '../shared/errors/ApiError.js';
-import { setAccessCookie, clearAuthCookies } from '../config/cookies.js';
+import { setAuthCookies, clearAuthCookies } from '../config/cookies.js';
 
 export const authMiddleware = asyncHandler(async (req, res, next) => {
     // 1. Read access token from cookie-parser (req.cookies is an object) or Authorization Bearer header
@@ -44,9 +44,10 @@ export const authMiddleware = asyncHandler(async (req, res, next) => {
                 };
 
                 const newAccessToken = generateAccessToken(tokenPayload);
+                // Rotate the refresh token as well (sliding session)
+                const newRefreshToken = generateRefreshToken(tokenPayload);
 
-                // Set refreshed access token in cookie
-                setAccessCookie(res, newAccessToken);
+                setAuthCookies(res, newAccessToken, newRefreshToken);
 
                 // Attach authenticated details to request
                 req.workspaceId = workspaceId;
