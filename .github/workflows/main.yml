@@ -75,6 +75,20 @@ jobs:
         run: |
           IMAGE_URI="$REGISTRY/$REPOSITORY:$IMAGE_TAG"
 
+          # The ECR repository has immutable tags and images are tagged with the commit SHA,
+          # so a re-run for the same commit cannot push again. Reuse the existing image instead.
+          if ERR=$(aws ecr describe-images \
+                --repository-name "$REPOSITORY" \
+                --image-ids imageTag="$IMAGE_TAG" 2>&1 >/dev/null); then
+            echo "Image $IMAGE_URI already exists in ECR; skipping build and push."
+            echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif ! grep -q "ImageNotFoundException" <<<"$ERR"; then
+            echo "Could not check ECR for an existing image:"
+            echo "$ERR"
+            exit 1
+          fi
+
           docker build \
             --pull \
             --tag "$IMAGE_URI" \
