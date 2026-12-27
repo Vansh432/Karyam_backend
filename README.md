@@ -77,6 +77,7 @@ Variables are loaded via `dotenv` in [`src/config/env.js`](src/config/env.js). C
 | `DB_NAME` | `test` | Target MongoDB database name |
 | `ALLOWED_ORIGIN` | `*` | Comma-separated CORS origins (e.g. `http://localhost:5173,https://app.example.com`). The legacy name `allowedOrigin` is still read as a fallback |
 | `JWT_SECRET` | `productivity_jwt_secret_key_2026_xyz` | Secret key used to sign/verify Access and Refresh JWTs *(override in production)* |
+| `ADMIN_PASSWORD` | *(unset)* | Password for the feedback admin page, at least 16 characters. Admin access is off while it is unset or shorter. Changing it signs admins out |
 | `ACCESS_EXPIRES_IN` | `15m` | Access JWT lifetime |
 | `REFRESH_EXPIRES_IN` | `7d` | Refresh JWT lifetime |
 | `SAME_SITE` | `lax` | Cookie `SameSite` policy (`lax`, `strict`, `none`) |
@@ -176,6 +177,18 @@ Defined in [`src/shared/response/response.js`](src/shared/response/response.js) 
 | `PATCH` / `PUT` | `/api/v1/pages/:id` | `{ title?, content?, type?, order? }` | Update page title, content, type, or order |
 | `DELETE` | `/api/v1/pages/:id` | `:id` (ObjectId) | Soft-delete page (`isDelete: true`) |
 
+#### Feedback (`/api/v1/feedback`)
+| Method | Endpoint | Auth | Body |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/feedback` | Protected | `{ rating (integer 1-5), category? (general, idea, bug), message? (max 1000 characters) }`; stored in the `feedbacks` collection |
+
+#### Admin (`/api/v1/admin`)
+| Method | Endpoint | Auth | Notes |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/admin/login` | Public | `{ password }`; sets the `adminA1` cookie for 8 hours. Returns `503` while `ADMIN_PASSWORD` is not configured |
+| `POST` | `/api/v1/admin/logout` | Public | Clears the cookie |
+| `GET` | `/api/v1/admin/feedback` | Admin cookie | `?page=&rating=&category=`; feedback from every workspace, 20 per page, newest first, with an overall rating summary |
+
 #### Tasks (`/api/v1/tasks`, `/api/v1/task`, & nested `/api/v1/projects/:projectId/tasks`)
 *All task routes require `authMiddleware`.*
 
@@ -222,7 +235,7 @@ npm run test:e2e
 > 2. An already-running local MongoDB at that URI, or at `mongodb://127.0.0.1:${MONGO_PORT}` (default port `27017`).
 > 3. A `mongod` it spawns itself, but only if `MONGOD_PATH` (the binary) and `MONGO_DB_PATH` (the dbpath) are both set.
 >
-> **Warning:** The suite deletes every document in the `tasks`, `pages`, `projects` and `workspaces` collections of that database, both before and after the run. Never point it at a database with real data.
+> **Warning:** The suite deletes every document in the `tasks`, `pages`, `projects` and `workspaces` collections (and `feedbacks`) of that database, both before and after the run. Never point it at a database with real data.
 
 ---
 

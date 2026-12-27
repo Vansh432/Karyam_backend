@@ -11,6 +11,7 @@ import { Project } from '../src/modules/project/project.model.js';
 import { Workspace } from '../src/modules/workspace/workspace.model.js';
 import { Page } from '../src/modules/page/page.model.js';
 import { Task } from '../src/modules/task/task.model.js';
+import { Feedback } from '../src/modules/feedback/feedback.model.js';
 
 const MONGOD_PATH = process.env.MONGOD_PATH || '';
 const DB_PATH = process.env.MONGO_DB_PATH || '';
@@ -131,6 +132,7 @@ async function main() {
     const mongod = await connectDatabase();
 
     // Clean isolated test database collections
+    await Feedback.deleteMany({});
     await Task.deleteMany({});
     await Page.deleteMany({});
     await Project.deleteMany({});
@@ -726,11 +728,83 @@ async function main() {
         const dbTaskDoc = await Task.findById(createdTaskId);
         assert(dbTaskDoc.isDelete === true, 'Task record soft-deleted in database (isDelete: true)');
 
+        // CASE 22: Feedback & rating
+        console.log('\n--- 22. Feedback & Rating ---');
+        const postFeedback = (body, cookies = switchedDeviceCookies) => fetch(`${baseUrl}/api/v1/feedback`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(cookies && { 'Cookie': toCookieHeader(cookies) }) },
+            body: JSON.stringify(body)
+        });
+        const feedbackRes = await postFeedback({ rating: 5, category: 'idea', message: '  Great tool  ' });
+        const feedbackJson = await feedbackRes.json();
+        assert(feedbackRes.status === 201, 'POST /feedback returns HTTP 201');
+        assert(feedbackJson.data?.rating === 5 && feedbackJson.data?.message === 'Great tool', 'Feedback rating and trimmed message returned');
+        const dbFeedback = await Feedback.findById(feedbackJson.data?.id);
+        const feedbackWs = await Workspace.findById(dbFeedback?.workspaceId);
+        assert(Boolean(feedbackWs), 'Feedback is stored against the submitting workspace');
+        assert((await postFeedback({ rating: 3 })).status === 201, 'Feedback accepts a rating without a message');
+        for (const rating of [undefined, 0, 6, 2.5, '5']) {
+            assert((await postFeedback({ rating })).status === 400, `Feedback rejects rating ${JSON.stringify(rating)} (HTTP 400)`);
+        }
+        assert((await postFeedback({ rating: 4, category: 'spam' })).status === 400, 'Feedback rejects unknown category (HTTP 400)');
+        assert((await postFeedback({ rating: 4, message: 'x'.repeat(1001) })).status === 400, 'Feedback rejects message over 1000 characters (HTTP 400)');
+        assert((await postFeedback({ rating: 4, message: { $gt: '' } })).status === 400, 'Feedback rejects non-text message (HTTP 400)');
+        assert((await postFeedback({ rating: 4 }, null)).status === 401, 'Feedback requires a workspace session (HTTP 401)');
+
+        // CASE 23: Admin feedback view
+        console.log('\n--- 23. Admin Feedback View ---');
+        const adminLogin = (password) => fetch(`${baseUrl}/api/v1/admin/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password })
+        });
+        const adminGet = (query = '', cookies) => fetch(`${baseUrl}/api/v1/admin/feedback${query}`, {
+            headers: cookies ? { 'Cookie': toCookieHeader(cookies) } : {}
+        });
+        const adminPassword = 'e2e-admin-password-1';
+        for (const unsafe of ['', 'short']) {
+            dotenvConfig.adminPassword = unsafe;
+            assert((await adminLogin(unsafe)).status === 503, `Admin login is off when ADMIN_PASSWORD is ${unsafe ? 'too short' : 'unset'} (HTTP 503)`);
+            assert((await adminGet()).status === 503, 'Admin feedback is off too (HTTP 503)');
+        }
+        dotenvConfig.adminPassword = adminPassword;
+        for (const wrong of ['wrong-password-123', '', undefined, { $ne: '' }]) {
+            assert((await adminLogin(wrong)).status === 401, `Admin login rejects ${JSON.stringify(wrong)} (HTTP 401)`);
+        }
+        const adminLoginRes = await adminLogin(adminPassword);
+        const adminCookies = parseCookies(adminLoginRes);
+        const adminSetCookie = adminLoginRes.headers.getSetCookie().join();
+        assert(adminLoginRes.status === 200 && Boolean(adminCookies.adminA1), 'Admin login sets the adminA1 cookie');
+        assert(/HttpOnly/i.test(adminSetCookie) && /SameSite=Strict/i.test(adminSetCookie), 'Admin cookie is HttpOnly and SameSite=Strict');
+        assert((await adminGet()).status === 401, 'Admin feedback requires login (HTTP 401)');
+        assert((await adminGet('', { adminA1: switchedDeviceCookies.accessA1 })).status === 401, 'A workspace token is not accepted as an admin token (HTTP 401)');
+        const forgedAdmin = jwt.sign({ role: 'admin' }, dotenvConfig.jwtSecret);
+        assert((await adminGet('', { adminA1: forgedAdmin })).status === 401, 'An admin token signed with JWT_SECRET alone is rejected (HTTP 401)');
+        assert((await fetch(`${baseUrl}/api/v1/projects`, { headers: { 'Cookie': `accessA1=${adminCookies.adminA1}` } })).status === 401, 'An admin token is not accepted as a workspace token (HTTP 401)');
+
+        const adminListRes = await adminGet('', adminCookies);
+        const adminList = (await adminListRes.json()).data;
+        assert(adminListRes.status === 200 && adminList.items.length === 2 && adminList.matching === 2, 'Admin sees all feedback');
+        assert(adminList.items[0].rating === 3 && adminList.items[1].message === 'Great tool', 'Feedback is listed newest first');
+        assert(adminList.summary.average === 4 && adminList.summary.total === 2 && adminList.summary.byRating[5] === 1, 'Rating summary is correct');
+        assert(adminList.items.every(i => !('workspaceId' in i)), 'Feedback list does not expose workspace IDs');
+        const adminIdeas = (await (await adminGet('?rating=5&category=idea', adminCookies)).json()).data;
+        assert(adminIdeas.items.length === 1 && adminIdeas.summary.total === 2, 'Filters narrow the list but not the summary');
+        for (const bad of ['?rating=9', '?category=spam', '?page=0', '?page=abc']) {
+            assert((await adminGet(bad, adminCookies)).status === 400, `Admin feedback rejects ${bad}`);
+        }
+        await Feedback.insertMany(Array.from({ length: 21 }, () => ({ workspaceId: dbFeedback.workspaceId, rating: 1 })));
+        const adminPage2 = (await (await adminGet('?page=2', adminCookies)).json()).data;
+        assert(adminPage2.totalPages === 2 && adminPage2.items.length === 3, 'Admin feedback is paginated');
+        dotenvConfig.adminPassword = 'a-different-password-2';
+        assert((await adminGet('', adminCookies)).status === 401, 'Changing ADMIN_PASSWORD ends existing admin sessions (HTTP 401)');
+
     } finally {
         console.log('\n[Step 4] Tearing down test environment...');
         await new Promise(r => server.close(r));
         try {
             if (mongoose.connection.readyState === 1) {
+                await Feedback.deleteMany({});
                 await Task.deleteMany({});
                 await Page.deleteMany({});
                 await Project.deleteMany({});
