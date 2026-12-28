@@ -177,6 +177,17 @@ Defined in [`src/shared/response/response.js`](src/shared/response/response.js) 
 | `PATCH` / `PUT` | `/api/v1/pages/:id` | `{ title?, content?, type?, order? }` | Update page title, content, type, or order |
 | `DELETE` | `/api/v1/pages/:id` | `:id` (ObjectId) | Soft-delete page (`isDelete: true`) |
 
+#### Today's tasks (`/api/v1/today`)
+*All routes require `authMiddleware`. These tasks belong to the workspace, not to a project. `date` is the user's local day as `YYYY-MM-DD`.*
+
+| Method | Endpoint | Body / Query | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/today` | `{ title (max 200 characters), date }` | Add a task for a day |
+| `GET` | `/api/v1/today` | `?date=` | That day's tasks, plus unfinished tasks from earlier days |
+| `GET` | `/api/v1/today/history` | `?before=&page=` | Finished tasks from days before `before`, newest day first, 50 per page; returns `{ items, hasMore }` |
+| `PATCH` | `/api/v1/today/:id` | `{ isDone, date }` | Tick or untick a task. It moves to `date`, the day it was ticked |
+| `DELETE` | `/api/v1/today/:id` | — | Soft-delete a task |
+
 #### Feedback (`/api/v1/feedback`)
 | Method | Endpoint | Auth | Body |
 | :--- | :--- | :--- | :--- |
@@ -235,7 +246,7 @@ npm run test:e2e
 > 2. An already-running local MongoDB at that URI, or at `mongodb://127.0.0.1:${MONGO_PORT}` (default port `27017`).
 > 3. A `mongod` it spawns itself, but only if `MONGOD_PATH` (the binary) and `MONGO_DB_PATH` (the dbpath) are both set.
 >
-> **Warning:** The suite deletes every document in the `tasks`, `pages`, `projects` and `workspaces` collections (and `feedbacks`) of that database, both before and after the run. Never point it at a database with real data.
+> **Warning:** The suite deletes every document in the `tasks`, `pages`, `projects` and `workspaces` collections (and `feedbacks`, `todaytasks`) of that database, both before and after the run. Never point it at a database with real data.
 
 ---
 

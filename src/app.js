@@ -9,6 +9,7 @@ import { pageRouter } from './modules/page/page.routes.js';
 import { taskRouter } from './modules/task/task.routes.js';
 import { feedbackRouter } from './modules/feedback/feedback.routes.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { todayRouter } from './modules/today/today.routes.js';
 import cookieParser from 'cookie-parser';
 
 const app = express();
@@ -29,6 +30,7 @@ app.use('/api/v1/pages', pageRouter);
 app.use('/api/v1/page', pageRouter);
 app.use('/api/v1/tasks', taskRouter);
 app.use('/api/v1/task', taskRouter);
+app.use('/api/v1/today', todayRouter);
 app.use('/api/v1/feedback', feedbackRouter);
 app.use('/api/v1/admin', adminRouter);
 

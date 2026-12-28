@@ -11,6 +11,7 @@ import { Project } from '../src/modules/project/project.model.js';
 import { Workspace } from '../src/modules/workspace/workspace.model.js';
 import { Page } from '../src/modules/page/page.model.js';
 import { Task } from '../src/modules/task/task.model.js';
+import { TodayTask } from '../src/modules/today/today.model.js';
 import { Feedback } from '../src/modules/feedback/feedback.model.js';
 
 const MONGOD_PATH = process.env.MONGOD_PATH || '';
@@ -132,6 +133,7 @@ async function main() {
     const mongod = await connectDatabase();
 
     // Clean isolated test database collections
+    await TodayTask.deleteMany({});
     await Feedback.deleteMany({});
     await Task.deleteMany({});
     await Page.deleteMany({});
@@ -751,6 +753,61 @@ async function main() {
         assert((await postFeedback({ rating: 4, message: { $gt: '' } })).status === 400, 'Feedback rejects non-text message (HTTP 400)');
         assert((await postFeedback({ rating: 4 }, null)).status === 401, 'Feedback requires a workspace session (HTTP 401)');
 
+        // CASE 22.1: Today's tasks
+        console.log("\n--- 22.1 Today's Tasks ---");
+        const today = (path, method = 'GET', body, cookies = switchedDeviceCookies) => fetch(`${baseUrl}/api/v1/today${path}`, {
+            method,
+            headers: { 'Content-Type': 'application/json', ...(cookies && { 'Cookie': toCookieHeader(cookies) }) },
+            body: body && JSON.stringify(body)
+        });
+        const todayList = async (date) => (await (await today(`?date=${date}`)).json()).data;
+        const day1 = '2026-03-01';
+        const day2 = '2026-03-02';
+        const todayRes = await today('', 'POST', { title: '  Send invoice  ', date: day1 });
+        const invoice = (await todayRes.json()).data;
+        assert(todayRes.status === 201 && invoice.title === 'Send invoice' && invoice.isDone === false, 'POST /today adds a task (HTTP 201)');
+        const callBank = (await (await today('', 'POST', { title: 'Call the bank', date: day1 })).json()).data;
+        assert((await todayList(day1)).map(t => t.title).join() === 'Send invoice,Call the bank', 'GET /today lists the day in the order added');
+        assert((await todayList('2026-02-28')).length === 0, 'Tasks do not show on earlier days');
+
+        const tickRes = await today(`/${callBank.id}`, 'PATCH', { isDone: true, date: day1 });
+        assert(tickRes.status === 200 && (await tickRes.json()).data.isDone === true, 'PATCH /today/:id marks a task done');
+        assert((await todayList(day2)).map(t => t.title).join() === 'Send invoice', 'Only unfinished tasks carry over to the next day');
+        await today(`/${invoice.id}`, 'PATCH', { isDone: true, date: day2 });
+        const day2Tasks = await todayList(day2);
+        assert(day2Tasks.length === 1 && day2Tasks[0].isDone && day2Tasks[0].date === day2, 'A carried-over task counts for the day it was ticked');
+
+        for (const bad of [{ date: day1 }, { title: ' ', date: day1 }, { title: { a: 1 }, date: day1 }, { title: 'x'.repeat(201), date: day1 }, { title: 'x' }, { title: 'x', date: '2026-02-30' }, { title: 'x', date: { $gt: '' } }]) {
+            assert((await today('', 'POST', bad)).status === 400, `POST /today rejects ${JSON.stringify(bad).slice(0, 50)} (HTTP 400)`);
+        }
+        assert((await today('')).status === 400, 'GET /today requires a date (HTTP 400)');
+        assert((await today(`/${invoice.id}`, 'PATCH', { isDone: 'yes', date: day2 })).status === 400, 'PATCH /today rejects a non-boolean isDone (HTTP 400)');
+        assert((await today('/not-an-id', 'DELETE')).status === 400, 'Invalid task ID returns HTTP 400');
+
+        assert((await today('', 'GET', undefined, null)).status === 401, 'Today requires a workspace session (HTTP 401)');
+        assert((await today(`/${invoice.id}`, 'PATCH', { isDone: false, date: day2 }, ws2Cookies)).status === 404, "Workspace 2 cannot update Workspace 1's task (HTTP 404 IDOR isolated)");
+        assert((await today(`/${invoice.id}`, 'DELETE', undefined, ws2Cookies)).status === 404, "Workspace 2 cannot delete Workspace 1's task (HTTP 404 IDOR isolated)");
+        const ws2Today = (await (await today(`?date=${day2}`, 'GET', undefined, ws2Cookies)).json()).data;
+        assert(ws2Today.length === 0, "Workspace 2 cannot see Workspace 1's tasks");
+        const history = async (query, cookies) => (await (await today(`/history${query}`, 'GET', undefined, cookies)).json()).data;
+        await today('', 'POST', { title: 'Still open', date: day1 });
+        const past = await history('?before=2026-03-03');
+        assert(past.items.map(t => t.title).join() === 'Send invoice,Call the bank' && past.hasMore === false, 'History lists finished tasks, newest day first, without unfinished ones');
+        assert((await history(`?before=${day2}`)).items.map(t => t.title).join() === 'Call the bank', 'History excludes the current day');
+        assert((await history('?before=2026-03-03', ws2Cookies)).items.length === 0, "Workspace 2 cannot see Workspace 1's history");
+        for (const bad of ['', '?before=yesterday', '?before=2026-03-03&page=0']) {
+            assert((await today(`/history${bad}`)).status === 400, `History rejects "${bad}" (HTTP 400)`);
+        }
+        const historyOwner = (await TodayTask.findById(invoice.id)).workspaceId;
+        await TodayTask.insertMany(Array.from({ length: 49 }, (_, i) => ({ workspaceId: historyOwner, title: `Old ${i}`, date: '2026-02-01', isDone: true })));
+        const historyPages = [await history('?before=2026-03-03'), await history('?before=2026-03-03&page=2')];
+        assert(historyPages[0].items.length === 50 && historyPages[0].hasMore && historyPages[1].items.length === 1 && !historyPages[1].hasMore, 'History is paginated');
+        assert(new Set(historyPages.flatMap(p => p.items.map(t => t.id))).size === 51, 'History pages do not repeat or skip tasks');
+        await TodayTask.deleteMany({ title: 'Still open' });
+
+        assert((await today(`/${invoice.id}`, 'DELETE')).status === 200 && (await todayList(day2)).length === 0, 'DELETE /today/:id removes the task');
+        assert((await TodayTask.findById(invoice.id)).isDelete === true, 'Deleted task is soft-deleted in database');
+
         // CASE 23: Admin feedback view
         console.log('\n--- 23. Admin Feedback View ---');
         const adminLogin = (password) => fetch(`${baseUrl}/api/v1/admin/login`, {
@@ -804,6 +861,7 @@ async function main() {
         await new Promise(r => server.close(r));
         try {
             if (mongoose.connection.readyState === 1) {
+                await TodayTask.deleteMany({});
                 await Feedback.deleteMany({});
                 await Task.deleteMany({});
                 await Page.deleteMany({});
